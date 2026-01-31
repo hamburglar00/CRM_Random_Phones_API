@@ -5,6 +5,7 @@
 //    ADS:    GET https://tuapp.vercel.app/api/get-random-phone?agency_id=ID&ads=true
 //    NORMAL: GET https://tuapp.vercel.app/api/get-random-phone?agency_id=ID&ads=false
 // ❌ Sin fallback: si falla upstream o no hay número => 503
+// ✅ Devuelve number (549...) y number_local (sin 549)
 
 const CONFIG = {
   TIMEOUT_MS: 2500,
@@ -16,8 +17,21 @@ const pickRandom = (arr) => arr[Math.floor(Math.random() * arr.length)];
 
 function normalizePhone(raw) {
   let phone = String(raw || "").replace(/\D+/g, "");
-  if (phone.length === 10) phone = "54" + phone; // AR
+
+  // si viene sin código país (10 dígitos), asumimos AR
+  if (phone.length === 10) phone = "54" + phone;
+
   if (!phone || phone.length < 8) return null;
+  return phone;
+}
+
+function toLocalAR(phone) {
+  // 549XXXXXXXXX -> XXXXXXXXX
+  if (phone.startsWith("549")) return phone.slice(3);
+
+  // 54XXXXXXXXXX -> XXXXXXXXXX
+  if (phone.startsWith("54")) return phone.slice(2);
+
   return phone;
 }
 
@@ -84,7 +98,7 @@ export default async function handler(req, res) {
   res.setHeader("Cache-Control", "no-store, max-age=0");
   res.setHeader("Pragma", "no-cache");
 
-  // CORS (por si Whapify ejecuta desde browser; si es server-to-server, no molesta)
+  // CORS (no molesta si Whapify es server-to-server)
   res.setHeader("Access-Control-Allow-Origin", "*");
   res.setHeader("Access-Control-Allow-Methods", "GET,OPTIONS");
   res.setHeader("Access-Control-Allow-Headers", "Content-Type, Accept");
@@ -94,7 +108,7 @@ export default async function handler(req, res) {
     return res.status(405).json({ error: "METHOD_NOT_ALLOWED" });
   }
 
-  // ✅ params
+  // Params
   const agencyId = parseAgencyId(req.query.agency_id);
   if (!agencyId) {
     return res.status(400).json({
@@ -152,8 +166,8 @@ export default async function handler(req, res) {
     });
   }
 
-  const phone = normalizePhone(pickRandom(pool));
-  if (!phone) {
+  const phoneFull = normalizePhone(pickRandom(pool));
+  if (!phoneFull) {
     return res.status(503).json({
       error: "INVALID_NUMBER",
       agency_id: agencyId,
@@ -163,8 +177,11 @@ export default async function handler(req, res) {
     });
   }
 
+  const phoneLocal = toLocalAR(phoneFull);
+
   return res.status(200).json({
-    number: phone,
+    number: phoneFull,          // 549XXXXXXXXX (wa.me)
+    number_local: phoneLocal,   // sin 549 (mostrar)
     agency_id: agencyId,
     chosen_from: source,
     use_ads: useAds,
