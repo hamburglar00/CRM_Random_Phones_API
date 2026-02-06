@@ -1,26 +1,28 @@
 // /api/get-random-phone.js
 // ✅ Multi-agencia por query ?agency_id=17
 // ✅ Flag ADS vs NORMAL por query ?ads=true/false (también acepta ads/normal)
+// ✅ Selector de upstream por query ?url=ases|foxy  (OBLIGATORIO)
 // ✅ Query a usar:
-//    ADS:    GET https://tuapp.vercel.app/api/get-random-phone?agency_id=ID&ads=true
-//    NORMAL: GET https://tuapp.vercel.app/api/get-random-phone?agency_id=ID&ads=false
+//    ADS:    GET https://tuapp.vercel.app/api/get-random-phone?agency_id=ID&ads=true&url=ases
+//    NORMAL: GET https://tuapp.vercel.app/api/get-random-phone?agency_id=ID&ads=false&url=foxy
 // ❌ Sin fallback: si falla upstream o no hay número => 503
 // ✅ Devuelve number (549...) y number_local (sin 549)
 
 const CONFIG = {
   TIMEOUT_MS: 2500,
   MAX_RETRIES: 2,
-  UPSTREAM_BASE: "https://api.asesadmin.com/api/v1",
+  UPSTREAMS: {
+    ases: "https://api.asesadmin.com/api/v1",
+    foxy: "https://api.foxyadminbot.info/api/v1",
+  },
 };
 
 const pickRandom = (arr) => arr[Math.floor(Math.random() * arr.length)];
 
 function normalizePhone(raw) {
   let phone = String(raw || "").replace(/\D+/g, "");
-
   // si viene sin código país (10 dígitos), asumimos AR
   if (phone.length === 10) phone = "54" + phone;
-
   if (!phone || phone.length < 8) return null;
   return phone;
 }
@@ -28,10 +30,8 @@ function normalizePhone(raw) {
 function toLocalAR(phone) {
   // 549XXXXXXXXX -> XXXXXXXXX
   if (phone.startsWith("549")) return phone.slice(3);
-
   // 54XXXXXXXXXX -> XXXXXXXXXX
   if (phone.startsWith("54")) return phone.slice(2);
-
   return phone;
 }
 
@@ -48,6 +48,12 @@ function parseAgencyId(v) {
   if (!/^\d+$/.test(s)) return null;
   const n = Number(s);
   return Number.isFinite(n) && n > 0 ? n : null;
+}
+
+function parseUpstreamKey(v) {
+  const key = String(v ?? "").trim().toLowerCase();
+  if (!key) return null;
+  return Object.prototype.hasOwnProperty.call(CONFIG.UPSTREAMS, key) ? key : null;
 }
 
 async function fetchJsonWithTimeout(url, timeoutMs) {
@@ -118,7 +124,19 @@ export default async function handler(req, res) {
   }
 
   const useAds = parseBool(req.query.ads) ?? false; // default NORMAL
-  const API_URL = `${CONFIG.UPSTREAM_BASE}/agency/${agencyId}/random-contact`;
+
+  // ✅ REQUIRED: url=ases|foxy
+  const upstreamKey = parseUpstreamKey(req.query.url);
+  if (!upstreamKey) {
+    return res.status(400).json({
+      error: "MISSING_OR_INVALID_URL",
+      expected: "url=ases | url=foxy",
+      allowed: Object.keys(CONFIG.UPSTREAMS),
+    });
+  }
+
+  const upstreamBase = CONFIG.UPSTREAMS[upstreamKey];
+  const API_URL = `${upstreamBase}/agency/${agencyId}/random-contact`;
 
   // Upstream con retries
   let data = null;
@@ -142,6 +160,7 @@ export default async function handler(req, res) {
       error: "UPSTREAM_FAIL",
       agency_id: agencyId,
       use_ads: useAds,
+      url: upstreamKey,
       upstream: upstreamMeta,
       ms: Date.now() - startedAt,
     });
@@ -159,6 +178,7 @@ export default async function handler(req, res) {
       reason: `${source} vacío`,
       agency_id: agencyId,
       use_ads: useAds,
+      url: upstreamKey,
       ads_len: adsList.length,
       normal_len: normalList.length,
       upstream: upstreamMeta,
@@ -172,6 +192,7 @@ export default async function handler(req, res) {
       error: "INVALID_NUMBER",
       agency_id: agencyId,
       use_ads: useAds,
+      url: upstreamKey,
       source,
       ms: Date.now() - startedAt,
     });
@@ -185,6 +206,7 @@ export default async function handler(req, res) {
     agency_id: agencyId,
     chosen_from: source,
     use_ads: useAds,
+    url: upstreamKey,           // ases | foxy
     ms: Date.now() - startedAt,
   });
 }
